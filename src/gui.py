@@ -1,7 +1,7 @@
 # gui.py — современный GUI на CustomTkinter + работа в трее.
 # Чтение карт стартует автоматически, кнопки запуска нет.
 # Закрытие окна сворачивает в трей; выход — через меню трея.
-
+import os
 import sys
 import threading
 import time
@@ -30,7 +30,7 @@ def _make_tray_icon() -> Image.Image:
 class CardApp:
     def __init__(self, minimized: bool = False):
         # Проверяем лок до создания окна
-        if not acquire():
+        if not acquire(on_show=self._show_from_ipc):
             print("Приложение уже запущено.")
             sys.exit(0)
 
@@ -53,6 +53,9 @@ class CardApp:
         self._build_ui()
         self._start_reader()
         self._start_tray()
+
+        # Включаем автозапуск по умолчанию
+        autostart.set_enabled(True)
 
     # ---------- UI ----------
     def _build_ui(self):
@@ -196,6 +199,10 @@ class CardApp:
         # Возвращаем окно из трея — только в главном потоке
         self.root.after(0, self._show_window)
 
+    def _show_from_ipc(self):
+        # Вызывается из потока IPC → перекидываем в главный поток
+        self.root.after(0, self._show_window)
+
     def _show_window(self):
         self.root.deiconify()
         self.root.lift()
@@ -214,15 +221,37 @@ class CardApp:
         if self._closed:
             return
         self._closed = True
+
+        # 1. Остановить ридер
         if self._reader:
-            self._reader.stop()
+            try:
+                self._reader.stop()
+            except Exception:
+                pass
+
+        # 2. Погасить трей
         if self._tray:
             try:
                 self._tray.stop()
             except Exception:
                 pass
-        release()
-        self.root.destroy()
+            self._tray = None
+
+        # 3. Освободить лок
+        try:
+            release()
+        except Exception:
+            pass
+
+        # 4. Закрыть окно
+        try:
+            self.root.quit()      # прерывает mainloop
+            self.root.destroy()
+        except Exception:
+            pass
+
+        # 5. Гарантированно убить процесс (включая поток pystray)
+        os._exit(0)
 
     def run(self):
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
