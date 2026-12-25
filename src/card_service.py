@@ -1,5 +1,4 @@
-# reader.py — логика чтения карт и отправки на сервер.
-# Никакого tkinter здесь нет: только smartcard и requests.
+# card_service.py — логика чтения карт и мониторинга ридера.
 
 import time
 from dataclasses import dataclass
@@ -11,18 +10,19 @@ from smartcard.Exceptions import NoCardException
 
 API_URL = "http://gps-test.hmmr.ru/api/get_info_card_user"
 
-# Интервалы (сек)
-POLL_CARD_MS        = 0.3     # как часто опрашивать ридер
-AFTER_READ_DELAY    = 2.5     # пауза после успешного чтения (антидребезг)
-AFTER_NO_CARD_DELAY = 0.2     # пауза, когда карты нет
-AFTER_ERROR_DELAY   = 1.0     # пауза после ошибки
+POLL_CARD_MS        = 0.3
+AFTER_READ_DELAY    = 2.5
+AFTER_NO_CARD_DELAY = 0.2
+AFTER_ERROR_DELAY   = 1.0
+
+READER_CHECK_INTERVAL = 5.0   # как часто проверять наличие ридера
 
 
 @dataclass
 class ReadResult:
     uid: str
-    status: str        # "✅ OK" | "❌ 500" | "❌ Net" ...
-    name: str          # имя сотрудника или текст ошибки
+    status: str
+    name: str
     ok: bool
 
 
@@ -33,28 +33,35 @@ def format_uid(uid_bytes: bytes) -> Optional[str]:
 
 
 def send_to_server(card_id: str, timeout: int = 60) -> ReadResult:
-    """Отправляет UID на сервер и возвращает ReadResult."""
     try:
         resp = requests.post(API_URL, json={"card": card_id}, timeout=timeout)
         if resp.status_code == 200:
             data = resp.json()
-            return ReadResult(card_id, "✅ OK", data.get("name", "N/A"), True)
-        # ошибка HTTP
+            return ReadResult(card_id, "OK", data.get("name", "N/A"), True)
         try:
             detail = resp.json()
         except Exception:
             detail = resp.text[:200]
-        return ReadResult(card_id, f"❌ {resp.status_code}", str(detail), False)
+        return ReadResult(card_id, f"HTTP {resp.status_code}", str(detail), False)
     except Exception as e:
-        return ReadResult(card_id, "❌ Net", str(e), False)
+        return ReadResult(card_id, "NET", str(e), False)
+
+
+def reader_available() -> bool:
+    """Проверяет, есть ли хоть один PC/SC-ридер."""
+    try:
+        return len(readers()) > 0
+    except Exception:
+        return False
 
 
 class CardReader:
     """
-    Фоновый читатель. Запускается один раз в daemon-потоке.
-    on_card(result: ReadResult) вызывается из фонового потока —
-    GUI обязан сам перекинуть вызов в главный поток (через .after).
-    on_status(text: str, kind: str) — kind: "ok" | "wait" | "error"
+    Фоновый читатель.
+    on_card(result: ReadResult) — вызывается при чтении карты.
+    on_status(text: str, kind: str) — состояние устройства:
+        kind = "ok"    — ридер подключён, ждём карту
+        kind = "error" — ридер не найден / ошибка
     """
 
     def __init__(self, on_card, on_status):
@@ -62,29 +69,54 @@ class CardReader:
         self._on_status = on_status
         self._stop = False
         self._reader = None
+        self._last_reader_state = None
 
     def stop(self):
         self._stop = True
 
-    def _init_reader(self) -> bool:
+    def _emit_reader_state(self, connected: bool):
+        """Шлёт статус только при изменении состояния ридера."""
+        if connected == self._last_reader_state:
+            return
+        self._last_reader_state = connected
+        if connected:
+            self._on_status(f"Подключён: '{self._reader}'", "ok")
+        else:
+            self._on_status("Нет доступных сканеров!", "error")
+
+    def _refresh_reader(self):
+        """Перечитывает список ридеров. Возвращает True, если ридер есть."""
         try:
             rs = readers()
         except Exception as e:
-            self._on_status(f"Ошибка инициализации: {e}", "error")
+            self._emit_reader_state(False)
             return False
         if not rs:
-            self._on_status("❌ Нет ридера", "error")
+            self._reader = None
+            self._emit_reader_state(False)
             return False
         self._reader = rs[0]
+        self._emit_reader_state(True)
         return True
 
     def run(self):
-        if not self._init_reader():
-            return
-
-        self._on_status("🟢 Жду карту…", "ok")
+        last_check = 0.0
 
         while not self._stop:
+            now = time.time()
+
+            # Периодическая перепроверка наличия ридера
+            if now - last_check >= READER_CHECK_INTERVAL:
+                last_check = now
+                if not self._refresh_reader():
+                    time.sleep(0.5)
+                    continue
+
+            if self._reader is None:
+                if not self._refresh_reader():
+                    time.sleep(0.5)
+                    continue
+
             try:
                 conn = self._reader.createConnection()
                 conn.connect()
@@ -94,7 +126,6 @@ class CardReader:
                 if sw1 == 0x90 and sw2 == 0x00:
                     uid = format_uid(data)
                     if uid:
-                        self._on_status(f"📡 {uid}", "ok")
                         result = send_to_server(uid)
                         self._on_card(result)
                         time.sleep(AFTER_READ_DELAY)
@@ -104,6 +135,7 @@ class CardReader:
 
             except NoCardException:
                 time.sleep(AFTER_NO_CARD_DELAY)
-            except Exception as e:
-                self._on_status(f"⚠ {e}", "error")
+            except Exception:
+                # Ошибка связи с ридером — перепроверим на следующем круге
+                self._reader = None
                 time.sleep(AFTER_ERROR_DELAY)

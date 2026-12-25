@@ -36,14 +36,14 @@ class CardApp:
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
-        self.name = "Сканер смарт карт"
+        self.name = "GPS RS: Сканер смарт карт"
 
         self._minimized = minimized
 
         self.root = ctk.CTk()
         self.root.title(self.name)
-        self.root.geometry("640x720")
-        self.root.minsize(560, 620)
+        self.root.geometry("400x600")
+        self.root.minsize(400, 600)
 
         self._reader = None
         self._reader_thread = None
@@ -102,8 +102,8 @@ class CardApp:
         self.tree = ctk.CTkScrollableFrame(table_frame, corner_radius=12)
         self.tree.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
-        headers = ("Время", "UID", "Статус", "Сотрудник")
-        widths  = (80, 110, 110, 200)
+        headers = ("Время", "Статус")
+        widths  = (80, 110)
         for col, (text, w) in enumerate(zip(headers, widths)):
             self.tree.grid_columnconfigure(col, weight=0)
             ctk.CTkLabel(
@@ -136,12 +136,12 @@ class CardApp:
     def _set_status(self, text: str, kind: str):
         colors = {"ok": "#2ecc71", "wait": "#64b5f6", "error": "#e74c3c"}
         self.status_label.configure(text=text)
-        self.status_dot.configure(text_color=colors.get(kind, "#2ecc71"))
+        self.status_dot.configure(text_color=colors.get(kind, "#00ff00"))
 
     def _add_row(self, r: ReadResult):
         now = time.strftime("%H:%M:%S")
-        values = (now, r.uid, r.status, r.name)
-        widths = (80, 110, 110, 200)
+        values = (now, r.status)
+        widths = (80, 110)
         for col, (val, w) in enumerate(zip(values, widths)):
             ctk.CTkLabel(
                 self.tree, text=val,
