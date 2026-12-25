@@ -10,6 +10,7 @@ import customtkinter as ctk
 import pystray
 from PIL import Image, ImageDraw
 
+from src.single_instance import acquire, release
 from src.card_service import CardReader, ReadResult
 from src import autostart
 
@@ -28,6 +29,11 @@ def _make_tray_icon() -> Image.Image:
 
 class CardApp:
     def __init__(self, minimized: bool = False):
+        # Проверяем лок до создания окна
+        if not acquire():
+            print("Приложение уже запущено.")
+            sys.exit(0)
+
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.name = "Сканер смарт карт"
@@ -215,6 +221,7 @@ class CardApp:
                 self._tray.stop()
             except Exception:
                 pass
+        release()
         self.root.destroy()
 
     def run(self):
@@ -227,4 +234,10 @@ class CardApp:
 
 if __name__ == "__main__":
     minimized = "--minimized" in sys.argv
-    CardApp(minimized=minimized).run()
+    app = None
+    try:
+        app = CardApp(minimized=minimized)
+        app.run()
+    finally:
+        # Если вышли по исключению до _shutdown — лок всё равно снимем
+        release()
