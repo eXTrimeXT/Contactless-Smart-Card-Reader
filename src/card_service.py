@@ -8,6 +8,8 @@ import requests
 from smartcard.System import readers
 from smartcard.Exceptions import NoCardException
 
+from src.sound import play_card_sound
+
 API_URL = "http://gps-test.hmmr.ru/api/get_info_card_user"
 
 POLL_CARD_MS        = 0.3
@@ -128,6 +130,7 @@ class CardReader:
                     if uid:
                         result = send_to_server(uid)
                         self._on_card(result)
+                        play_card_sound("./gus.mp3")
                         time.sleep(AFTER_READ_DELAY)
                         continue
 

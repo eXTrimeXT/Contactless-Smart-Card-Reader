@@ -6,6 +6,7 @@ pyinstaller ^
   --onefile ^
   --windowed ^
   --name "CardReader" ^
+  --add-data "assets;assets" ^
   --add-data "src;src" ^
   --hidden-import pystray._win32 ^
   --hidden-import PIL._tkinter_finder ^
