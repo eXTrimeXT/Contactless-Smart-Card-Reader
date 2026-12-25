@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import customtkinter as ctk
 import pystray
@@ -15,8 +16,35 @@ from src.card_service import CardReader, ReadResult
 from src import autostart
 
 
+def _get_asset_path(name: str = "logo/logo_3.ico") -> Path:
+    """
+    Получает АБСОЛЮТНЫЙ путь к ресурсам.
+    Работает и из исходников, и из .exe (PyInstaller).
+    """
+    if getattr(sys, '_MEIPASS', None):
+        base = Path(sys._MEIPASS)
+    else:
+        # gui.py лежит в src/, значит logo на уровень выше
+        base = Path(__file__).resolve().parent.parent
+
+    return base / name
+
+
 def _make_tray_icon() -> Image.Image:
-    """Программно рисуем иконку 64x64: синий круг + белая карта."""
+    """
+    Пытается загрузить logo_1.png.
+    Если не удалось — рисует запасной синий круг.
+    """
+    try:
+        icon_path = _get_asset_path()
+        if icon_path.exists():
+            img = Image.open(icon_path)
+            # Трей требует размер ~64x64, масштабируем с сохранением пропорций
+            return img.resize((64, 64), Image.LANCZOS).convert("RGBA")
+    except Exception:
+        pass
+
+    # Fallback: программная отрисовка
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -44,6 +72,14 @@ class CardApp:
         self.root.title(self.name)
         self.root.geometry("400x600")
         self.root.minsize(400, 600)
+
+        # Устанавливаем иконку окна Windows
+        try:
+            icon_path = _get_asset_path()
+            if icon_path.exists():
+                self.root.iconbitmap(str(icon_path))
+        except Exception:
+            pass
 
         self._reader = None
         self._reader_thread = None
