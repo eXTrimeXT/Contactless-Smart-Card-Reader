@@ -4,6 +4,7 @@
     <exclude-output />
     <content url="file://$MODULE_DIR$">
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
+      <excludeFolder url="file://$MODULE_DIR$/.venv_12" />
     </content>
     <orderEntry type="jdk" jdkName="Python 3.14 (contactless_smart_card_reader)" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
