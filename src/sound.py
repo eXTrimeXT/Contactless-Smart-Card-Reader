@@ -100,7 +100,7 @@ def _play_system_beep():
         pass
 
 
-def play_card_sound(filename: str = "beep.wav"):
+def play_card_sound(filename: str = "gus.mp3"):
     """
     Главная функция. Играет файл или fallback.
     Всегда запускается в отдельном потоке.
