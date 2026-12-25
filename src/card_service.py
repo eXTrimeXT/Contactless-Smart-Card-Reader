@@ -1,109 +1,109 @@
-"""
-Основной модуль для чтения карт и отправки данных на сервер
-"""
+# reader.py — логика чтения карт и отправки на сервер.
+# Никакого tkinter здесь нет: только smartcard и requests.
+
+import time
+from dataclasses import dataclass
+from typing import Optional
 
 import requests
 from smartcard.System import readers
 from smartcard.Exceptions import NoCardException
-import time
+
+API_URL = "http://gps-test.hmmr.ru/api/get_info_card_user"
+
+# Интервалы (сек)
+POLL_CARD_MS        = 0.3     # как часто опрашивать ридер
+AFTER_READ_DELAY    = 2.5     # пауза после успешного чтения (антидребезг)
+AFTER_NO_CARD_DELAY = 0.2     # пауза, когда карты нет
+AFTER_ERROR_DELAY   = 1.0     # пауза после ошибки
 
 
-class CardReaderService:
-    """Сервис для чтения карт и отправки данных"""
+@dataclass
+class ReadResult:
+    uid: str
+    status: str        # "✅ OK" | "❌ 500" | "❌ Net" ...
+    name: str          # имя сотрудника или текст ошибки
+    ok: bool
 
-    def __init__(self, api_url="https://gps-test.hmmr.ru/api/get_info_card_user"):
-        self.api_url = api_url
-        self.running = False
 
-    @staticmethod
-    def format_uid(uid_bytes):
-        """Форматируем UID: берем первые 4 байта и переворачиваем порядок"""
-        if len(uid_bytes) >= 4:
-            reversed_bytes = uid_bytes[:4][::-1]
-            return ' '.join([f'{b:02X}' for b in reversed_bytes])
-        return None
+def format_uid(uid_bytes: bytes) -> Optional[str]:
+    if len(uid_bytes) >= 4:
+        return "".join(f"{b:02X}" for b in uid_bytes[:4][::-1])
+    return None
 
-    def send_card_data(self, card_id):
-        """Отправляем данные карты на сервер"""
+
+def send_to_server(card_id: str, timeout: int = 60) -> ReadResult:
+    """Отправляет UID на сервер и возвращает ReadResult."""
+    try:
+        resp = requests.post(API_URL, json={"card": card_id}, timeout=timeout)
+        if resp.status_code == 200:
+            data = resp.json()
+            return ReadResult(card_id, "✅ OK", data.get("name", "N/A"), True)
+        # ошибка HTTP
         try:
-            payload = {"card": card_id}
-            response = requests.post(self.api_url, json=payload, timeout=10)
+            detail = resp.json()
+        except Exception:
+            detail = resp.text[:200]
+        return ReadResult(card_id, f"❌ {resp.status_code}", str(detail), False)
+    except Exception as e:
+        return ReadResult(card_id, "❌ Net", str(e), False)
 
-            if response.status_code == 200:
-                print(f"Успешно отправлено: {card_id}")
-                print(f"Ответ сервера: {response.json()}")
-                return True
-            else:
-                print(f"Ошибка сервера: {response.status_code}")
-                print(f"Ответ: {response.text}")
-                return False
 
-        except requests.exceptions.RequestException as e:
-            print(f"Ошибка сети: {e}")
-            return False
-        except Exception as e:
-            print(f"Ошибка отправки: {e}")
-            return False
+class CardReader:
+    """
+    Фоновый читатель. Запускается один раз в daemon-потоке.
+    on_card(result: ReadResult) вызывается из фонового потока —
+    GUI обязан сам перекинуть вызов в главный поток (через .after).
+    on_status(text: str, kind: str) — kind: "ok" | "wait" | "error"
+    """
 
-    def wait_for_card(self, reader, callback=None):
-        """Ждем появления карты (блокирующая операция)"""
-        while self.running:
-            try:
-                connection = reader.createConnection()
-                connection.connect()
-
-                # Карта обнаружена
-                atr = connection.getATR()
-
-                # Получаем UID
-                apdu_get_uid = [0xFF, 0xCA, 0x00, 0x00, 0x00]
-                data, sw1, sw2 = connection.transmit(apdu_get_uid)
-
-                if sw1 == 0x90 and sw2 == 0x00:
-                    formatted_uid = self.format_uid(data)
-
-                    if formatted_uid:
-                        print(f"Считана карта: {formatted_uid}")
-
-                        # Отправляем на сервер
-                        success = self.send_card_data(formatted_uid)
-
-                        if callback:
-                            callback(formatted_uid, success)
-
-                connection.disconnect()
-
-                # Ждем пока карту уберут (debounce)
-                time.sleep(2)
-
-            except NoCardException:
-                # Карты нет, ждем
-                time.sleep(0.5)
-            except Exception as e:
-                print(f"Ошибка при чтении: {e}")
-                time.sleep(1)
-
-    def start(self, callback=None):
-        """Запускаем бесконечный цикл чтения"""
-        self.running = True
-
-        r = readers()
-
-        if not r:
-            print("Нет доступных ридеров")
-            return
-
-        reader = r[0]
-        print(f"Используем ридер: {reader}")
-        print("Ожидание карт... (нажмите Ctrl+C для остановки)")
-
-        try:
-            self.wait_for_card(reader, callback)
-        except KeyboardInterrupt:
-            print("\nОстановлено пользователем")
-        finally:
-            self.running = False
+    def __init__(self, on_card, on_status):
+        self._on_card = on_card
+        self._on_status = on_status
+        self._stop = False
+        self._reader = None
 
     def stop(self):
-        """Останавливаем чтение"""
-        self.running = False
+        self._stop = True
+
+    def _init_reader(self) -> bool:
+        try:
+            rs = readers()
+        except Exception as e:
+            self._on_status(f"Ошибка инициализации: {e}", "error")
+            return False
+        if not rs:
+            self._on_status("❌ Нет ридера", "error")
+            return False
+        self._reader = rs[0]
+        return True
+
+    def run(self):
+        if not self._init_reader():
+            return
+
+        self._on_status("🟢 Жду карту…", "ok")
+
+        while not self._stop:
+            try:
+                conn = self._reader.createConnection()
+                conn.connect()
+                data, sw1, sw2 = conn.transmit([0xFF, 0xCA, 0x00, 0x00, 0x00])
+                conn.disconnect()
+
+                if sw1 == 0x90 and sw2 == 0x00:
+                    uid = format_uid(data)
+                    if uid:
+                        self._on_status(f"📡 {uid}", "ok")
+                        result = send_to_server(uid)
+                        self._on_card(result)
+                        time.sleep(AFTER_READ_DELAY)
+                        continue
+
+                time.sleep(AFTER_NO_CARD_DELAY)
+
+            except NoCardException:
+                time.sleep(AFTER_NO_CARD_DELAY)
+            except Exception as e:
+                self._on_status(f"⚠ {e}", "error")
+                time.sleep(AFTER_ERROR_DELAY)
